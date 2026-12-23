@@ -360,7 +360,7 @@ class PulseBlaster(PseudoclockDevice):
                 continue
             flag = self.get_flag_number(line.connection)
             for child in line.child_devices:
-                level = int(getattr(child, '_clock_idle_high', False))
+                level = int(getattr(child, 'trigger_edge_type', 'rising') == 'falling')
                 if clock_levels.setdefault(flag, level) != level:
                     raise LabscriptError(
                         f"{self.name} flag {flag} clocks devices on both rising and falling "
