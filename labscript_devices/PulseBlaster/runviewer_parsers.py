@@ -217,8 +217,14 @@ class PulseBlasterParser(object):
                                 else:
                                     add_trace(channel_name, to_return[channel.parent_port], parent_device_name, channel.parent_port)
                 else:
-                    clocklines_and_triggers[clock_line_name] = to_return[clock_line.parent_port]
-                    add_trace(clock_line_name, to_return[clock_line.parent_port], self.name, clock_line.parent_port)
+                    trace = to_return[clock_line.parent_port]
+                    add_trace(clock_line_name, trace, self.name, clock_line.parent_port)
+                    # Show the pin voltage, but give child parsers a logical clock.
+                    # The reserved rows of older programs have all flags low.
+                    flag = int(clock_line.parent_port.split()[1])
+                    if pulse_program[0]['flags'] & (1 << flag):
+                        trace = (trace[0], 1 - trace[1])
+                    clocklines_and_triggers[clock_line_name] = trace
             
         return clocklines_and_triggers
     
