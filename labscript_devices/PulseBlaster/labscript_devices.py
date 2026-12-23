@@ -163,7 +163,7 @@ class PulseBlaster(PseudoclockDevice):
             # Round pulse width up to the nearest multiple of clock resolution:
             quantised_pulse_width = 2*pulse_width/self.clock_resolution
             quantised_pulse_width = int(quantised_pulse_width) + 1 # ceil(quantised_pulse_width)
-            # This will be used as the high time of clock ticks:
+            # The pulse width is the active time, low on falling-edge clocks.
             pulse_width = quantised_pulse_width*self.clock_resolution/2
             # This pulse width, if larger than the minimum, may limit how fast we can tick.
             # Update self.clock_limit accordingly.
@@ -351,10 +351,24 @@ class PulseBlaster(PseudoclockDevice):
         # index to record what line number of the pulseblaster hardware
         # instructions we're up to:
         j = 0
-        # We've delegated the initial two instructions off to BLACS, which
-        # can ensure continuity with the state of the front panel. Thus
-        # these two instructions don't actually do anything:
-        flags = [0]*self.n_flags
+        # BLACS replaces the two reserved rows with the front panel state. Their
+        # flags tell it which clocks must already be high before the first tick.
+        idle = [0] * self.n_flags
+        clock_levels = {}
+        for line in self.pseudoclock.child_devices:
+            if line == self._direct_output_clock_line:
+                continue
+            flag = self.get_flag_number(line.connection)
+            for child in line.child_devices:
+                level = int(getattr(child, '_clock_idle_high', False))
+                if clock_levels.setdefault(flag, level) != level:
+                    raise LabscriptError(
+                        f"{self.name} flag {flag} clocks devices on both rising and falling "
+                        "edges. Connect them to separate flags."
+                    )
+                idle[flag] = level
+
+        flagstring = ''.join(str(flag) for flag in idle)
         freqregs = [0]*2
         ampregs = [0]*2
         phaseregs = [0]*2
@@ -362,14 +376,13 @@ class PulseBlaster(PseudoclockDevice):
         phase_resets = [0]*2
         
         pb_inst.append({'freqs': freqregs, 'amps': ampregs, 'phases': phaseregs, 'enables':dds_enables, 'phase_resets': phase_resets,
-                        'flags': ''.join([str(flag) for flag in flags]), 'instruction': 'STOP',
+                        'flags': flagstring, 'instruction': 'STOP',
                         'data': 0, 'delay': 10.0/self.clock_limit*1e9})
         pb_inst.append({'freqs': freqregs, 'amps': ampregs, 'phases': phaseregs, 'enables':dds_enables, 'phase_resets': phase_resets,
-                        'flags': ''.join([str(flag) for flag in flags]), 'instruction': 'STOP',
+                        'flags': flagstring, 'instruction': 'STOP',
                         'data': 0, 'delay': 10.0/self.clock_limit*1e9})    
         j += 2
         
-        flagstring = '0'*self.n_flags # So that this variable is still defined if the for loop has no iterations
         for k, instruction in enumerate(self.pseudoclock.clock):
             if instruction == 'WAIT':
                 # This is a wait instruction. Repeat the last instruction but with a 100ns delay and a WAIT op code:
@@ -381,7 +394,7 @@ class PulseBlaster(PseudoclockDevice):
                 j += 1
                 continue
                 
-            flags = [0]*self.n_flags
+            flags = idle.copy()
             # The registers below are ones, not zeros, so that we don't
             # use the BLACS-inserted initial instructions. Instead
             # unused DDSs have a 'zero' in register one for freq, amp
@@ -400,8 +413,8 @@ class PulseBlaster(PseudoclockDevice):
                     # advance i (the index keeping track of internal clockline output)
                     i += 1
                 else:
-                    flag_index = int(clock_line.connection.split()[1])
-                    flags[flag_index] = 1
+                    flag_index = self.get_flag_number(clock_line.connection)
+                    flags[flag_index] = 1 - idle[flag_index]
                     # We are not just using the internal clock line
                     only_internal = False
             
@@ -431,7 +444,7 @@ class PulseBlaster(PseudoclockDevice):
                     high_time = instruction['step']/2
                 else:
                     high_time = self.pulse_width
-                # High time cannot be longer than self.long_delay (~57 seconds for a
+                # Pulse width cannot be longer than self.long_delay (~57 seconds for a
                 # 75MHz core clock freq). If it is, clip it to self.long_delay. In this
                 # case we are not honouring the requested symmetric or fixed pulse
                 # width. To do so would be possible, but would consume more pulseblaster
@@ -452,25 +465,25 @@ class PulseBlaster(PseudoclockDevice):
                     n_long_delays -= 1
                     remaining_low_time += self.long_delay
 
-                # The start loop instruction, Clock edges are high:
+                # Assert the enabled clocks at the start of the loop:
                 pb_inst.append({'freqs': freqregs, 'amps': ampregs, 'phases': phaseregs, 'enables':dds_enables, 'phase_resets':phase_resets,
                                 'flags': flagstring, 'instruction': 'LOOP',
                                 'data': instruction['reps'], 'delay': high_time*1e9})
                 
                 for clock_line in instruction['enabled_clocks']:
                     if clock_line != self._direct_output_clock_line:
-                        flag_index = int(clock_line.connection.split()[1])
-                        flags[flag_index] = 0
+                        flag_index = self.get_flag_number(clock_line.connection)
+                        flags[flag_index] = idle[flag_index]
                         
                 flagstring = ''.join([str(flag) for flag in flags])
             
-                # The long delay instruction, if any. Clock edges are low: 
+                # The long delay instruction, if any. Clocks are idle:
                 if n_long_delays:
                     pb_inst.append({'freqs': freqregs, 'amps': ampregs, 'phases': phaseregs, 'enables':dds_enables, 'phase_resets':phase_resets,
                                 'flags': flagstring, 'instruction': 'LONG_DELAY',
                                 'data': int(n_long_delays), 'delay': self.long_delay*1e9})
                                 
-                # Remaining low time. Clock edges are low:
+                # Remaining low time. Clocks are idle:
                 pb_inst.append({'freqs': freqregs, 'amps': ampregs, 'phases': phaseregs, 'enables':dds_enables, 'phase_resets':phase_resets,
                                 'flags': flagstring, 'instruction': 'END_LOOP',
                                 'data': j, 'delay': remaining_low_time*1e9})

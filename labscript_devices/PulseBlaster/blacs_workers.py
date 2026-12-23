@@ -158,7 +158,10 @@ class PulseblasterWorker(Worker):
                 phaseregs.append(phases)
                 
             # Now for the pulse program:
-            pulse_program = group['PULSE_PROGRAM'][2:]
+            # Include the reserved rows in the cache comparison. Their flags
+            # hold the clocks that must idle high before the first tick.
+            pulse_program = group['PULSE_PROGRAM'][:]
+            idle_high = pulse_program[0]['flags']
             
             #Let's get the final state of the pulseblaster. z's are the args we don't need:
             freqreg0,phasereg0,ampreg0,en0,z,freqreg1,phasereg1,ampreg1,en1,z,flags,z,z,z = pulse_program[-1]
@@ -196,7 +199,7 @@ class PulseblasterWorker(Worker):
                 # Be warned!
                 initial_flags = ''
                 for i in range(12):
-                    if initial_values['flag %d'%i]:
+                    if idle_high & (1 << i) or initial_values['flag %d'%i]:
                         initial_flags += '1'
                     else:
                         initial_flags += '0'
@@ -214,7 +217,7 @@ class PulseblasterWorker(Worker):
                 if fresh or len(self.smart_cache['pulse_program']) != len(pulse_program) or \
                 (self.smart_cache['pulse_program'] != pulse_program).any():
                     self.smart_cache['pulse_program'] = pulse_program
-                    for args in pulse_program:
+                    for args in pulse_program[2:]:
                         pb_inst_dds2(*args)
             
             if self.programming_scheme == 'pb_start/BRANCH':

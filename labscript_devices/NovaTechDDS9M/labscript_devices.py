@@ -91,6 +91,9 @@ class NovaTechDDS9M(IntermediateDevice):
             raise LabscriptError('phase_mode must be \'aligned\' or \'continuous\'')
 
         self.update_mode = update_mode
+        # TS steps on a falling edge. External IOUD in synchronous mode
+        # latches on a rising edge (409B manual, sections 9.4-9.7).
+        self._clock_idle_high = update_mode == 'asynchronous'
         self.phase_mode = phase_mode 
         self.synchronous_first_line_repeat = synchronous_first_line_repeat
         
